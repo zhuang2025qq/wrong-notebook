@@ -1,12 +1,12 @@
 {
   "name": "wrong-notebook",
-  "version": "2026.10.19",
+  "version": "1.1.0",
   "private": true,
   "license": "MIT",
   "scripts": {
     "predev": "node scripts/copy-pdfjs-assets.mjs",
     "generate:katex-css": "node scripts/generate-katex-inline-css.mjs",
-  "dev": "next dev -H 0.0.0.0",
+    "dev": "next dev -H 0.0.0.0",
     "prebuild": "node scripts/copy-pdfjs-assets.mjs",
     "build": "next build",
     "start": "next start",
