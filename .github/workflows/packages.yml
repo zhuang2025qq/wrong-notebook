@@ -694,3 +694,5 @@ jobs:
               sleep 5
             done
           done
+
+# ronghao fork: enable workflow registration
