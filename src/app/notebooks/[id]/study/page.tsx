@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, CalendarCheck, ListOrdered, Printer, RefreshCw, Sparkles } from "lucide-react";
+import { ArrowLeft, CalendarCheck, CalendarDays, ListOrdered, Printer, RefreshCw, Sparkles } from "lucide-react";
 import { ErrorItemCard } from "@/components/error-list/error-item-card";
 import { NotebookQuickPractice } from "@/components/practice/notebook-quick-practice";
 import { PracticeHistory } from "@/components/practice/practice-history";
@@ -204,6 +204,12 @@ function NotebookStudyContent() {
                                     </Button>
                                 ) : (
                                     <>
+                                        <Button variant="outline" size="sm" asChild>
+                                            <Link href="/training">
+                                                <CalendarDays className="mr-1.5 h-3.5 w-3.5" />
+                                                {t.training.title}
+                                            </Link>
+                                        </Button>
                                         <Button variant="outline" size="sm" asChild>
                                             <Link href={`/notebooks/${notebook.id}/exams`}>
                                                 <Printer className="mr-1.5 h-3.5 w-3.5" />

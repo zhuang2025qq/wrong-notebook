@@ -200,6 +200,7 @@ export function useExamCreateForm({ onClose, fixedSubjectId, fixedSubjectStage }
     // 错题本来源下加载可选单元（全部可访问错题本去重），切换错题本后过滤失效选项
     useEffect(() => {
         if (source !== "error-items" || subjectIds.length === 0) {
+            // eslint-disable-next-line react-hooks/set-state-in-effect -- 数据源切换时立即清空失效选项
             setAvailableUnits([]);
             return;
         }

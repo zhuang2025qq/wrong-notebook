@@ -54,6 +54,8 @@ model User {
   examAnswerSheets ExamAnswerSheet[]
   notebookShares NotebookShare[] @relation("NotebookShareMember")
   invitedNotebookShares NotebookShare[] @relation("NotebookShareInviter")
+  trainingConfig TrainingConfig?
+  trainingQueueItems TrainingQueueItem[]
 }
 
 /// 全站共享的真题库：共享题库包或本地题库文件的结构化副本，独立于错题本，所有账号共用
@@ -294,6 +296,7 @@ model ErrorItem {
   updatedAt        DateTime @updatedAt
 
   reviewSchedules ReviewSchedule[]
+  trainingQueueItems TrainingQueueItem[]
   practiceRecords PracticeRecord[]
   practiceQuestions PracticeQuestion[]
   examQuestions   ExamQuestion[]
@@ -695,4 +698,29 @@ model MediaRefIndex {
   @@index([mediaRef])
   @@index([userId, mediaRef])
   @@index([entity, entityId])
+}
+
+/// 每日训练队列配置：每天题数与薄弱/到期混排比例
+model TrainingConfig {
+  userId     String  @id
+  user       User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dailyCount Int     @default(10) // 每天安排的题数（1~50）
+  weakRatio  Int     @default(60) // 薄弱单元题占比（0~100），其余来自到期复习
+  enabled    Boolean @default(true)
+}
+
+/// 训练队列任务：某天安排给用户的某道题（薄弱/到期/手动），status 独立于练习记录
+model TrainingQueueItem {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  errorItemId String
+  errorItem   ErrorItem @relation(fields: [errorItemId], references: [id], onDelete: Cascade)
+  date        String   // 任务日 YYYY-MM-DD（应用时区日历日）
+  source      String   @default("weak") // weak 薄弱 | due 到期复习 | manual 手动
+  status      String   @default("pending") // pending | done | skipped
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, errorItemId, date])
+  @@index([userId, date])
 }

@@ -28,6 +28,7 @@ export function UnitFilter({ value, onChange, gradeSemester, subjectId, options 
     useEffect(() => {
         if (options) return;
         let cancelled = false;
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- 数据请求：错题本上下文变化时重新加载单元选项
         setLoading(true);
         const params = new URLSearchParams();
         if (subjectId) params.set("subjectId", subjectId);

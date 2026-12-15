@@ -32,7 +32,8 @@ export const NAV_ITEMS: NavItem[] = [
             p.startsWith("/error-items") ||
             p.startsWith("/review") ||
             p.startsWith("/practice") ||
-            p.startsWith("/exams"),
+            p.startsWith("/exams") ||
+            p.startsWith("/training"),
     },
     { key: "stats", href: "/stats", icon: BarChart3, match: (p) => p.startsWith("/stats") || p.startsWith("/tags") },
     { key: "banks", href: "/banks", icon: LibraryBig, match: (p) => p.startsWith("/banks") },

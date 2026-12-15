@@ -39,7 +39,7 @@ export const GET = withUser(async (req: Request, { user }: AuthenticatedContext)
         });
 
         return NextResponse.json({ units: rows.map((row) => row.unit).filter((unit): unit is string => Boolean(unit)) });
-    } catch (error) {
+    } catch {
         return internalError("Failed to fetch units");
     }
 });

@@ -6,6 +6,7 @@ import { getDayRange } from "@/lib/date-time";
 import { runSerializedBatchTransaction } from "@/lib/db-write-queue";
 import { prisma } from "@/lib/prisma";
 import { getNotebookAccessSets } from "@/lib/notebook-access";
+import { toDateString } from "@/lib/training/training-planner";
 import { getReviewPlan, isReviewDue } from "@/lib/review-schedule";
 import type { ReviewPlan, ReviewRecord } from "@/lib/review-schedule";
 
@@ -67,6 +68,23 @@ export async function syncErrorItemReviewSchedule(
             reviewTimeZone: timeZone,
         },
     });
+
+    // 训练队列联动：刚作答（且结果有效）时，把今天及以前的待办任务自动标记完成
+    const latestRecord = await client.practiceRecord.findFirst({
+        where: { userId: item.userId, errorItemId: item.id },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { result: true, createdAt: true },
+    });
+    if (
+        latestRecord &&
+        (latestRecord.result === "correct" || latestRecord.result === "wrong") &&
+        latestRecord.createdAt >= getDayRange(new Date(), timeZone).start
+    ) {
+        await client.trainingQueueItem.updateMany({
+            where: { userId: item.userId, errorItemId: item.id, status: "pending", date: { lte: toDateString(new Date(), timeZone) } },
+            data: { status: "done" },
+        }).catch(() => undefined);
+    }
 }
 
 /**
