@@ -1,0 +1,698 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  password  String
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  educationStage String? // primary, junior_high, senior_high, university
+  enrollmentYear Int?
+  gradeRecognitionMode String @default("fixed") // 录入年级规则：fixed 固定，ai 按题目识别
+  fixedGradeSemester String? // 固定年级学期，未指定时沿用账户当前年级
+
+  role      String   @default("user") // "admin" or "user"
+  isActive  Boolean  @default(true)   // 用户是否启用
+
+  confirmBeforeImport Boolean @default(true) // 导入题目前是否进入人工校对页（默认先核对 AI 识别结果）
+  questionDuplicateThreshold Float @default(90) // 百分比，相似度严格大于此值时判重
+  masteryThreshold Int @default(50) // 百分比，掌握概率达到此值视为已掌握
+  enableGeogebra Boolean @default(false) // 是否显示 GeoGebra 动态演示
+  enableSvgAnimation Boolean @default(true) // 是否显示 SVG 动画讲解
+  themePreference String @default("system") // 界面主题：system 跟随系统、light 浅色、dark 深色
+  mobileNavFourth String @default("exams") // 手机底部第 4 个入口：exams 试卷 | review 复习
+  adminOwnNotebookEnabled Boolean @default(false) // 是否显示管理员本人视角的错题录入与管理导航
+  aiDataConsentAt DateTime? // 同意将题目等数据发送给第三方 AI 服务商的时间；为空表示尚未同意，AI 功能不可用
+  errorItemSeq Int @default(999) // 已分配的最大错题流水号，新错题取 +1（第一题为 1000）；删除错题不回收
+
+  errorItems ErrorItem[]
+  subjects   Subject[]
+  practiceRecords PracticeRecord[]
+  practiceQuestions PracticeQuestion[]
+  customTags KnowledgeTag[] // User's custom tags
+  examPapers ExamPaper[]
+  aiUsages   AiUsage[]
+  aiDailyUsages AiDailyUsage[]
+  aiCompletions AiCompletion[]
+  paperGroups PaperGroup[]
+  importTasks ImportTask[]
+  importBatches ImportBatch[]
+  customQuestionTypes CustomQuestionType[]
+  examAnswerSheets ExamAnswerSheet[]
+  notebookShares NotebookShare[] @relation("NotebookShareMember")
+  invitedNotebookShares NotebookShare[] @relation("NotebookShareInviter")
+}
+
+/// 全站共享的真题库：共享题库包或本地题库文件的结构化副本，独立于错题本，所有账号共用
+model QuestionBank {
+  id            String   @id @default(cuid())
+  name          String   @unique // 显示名，全站唯一
+  description   String?
+  stage         String   // primary / junior_high / senior_high / university
+  subjectKey    String?  // math / english / ...
+  gradeRange    String?  // JSON 数组，如 [1,2,3,4,5,6]
+  source        String?  // 来源名，如 cn-math-taxonomy
+  sourceUrl     String?
+  license       String?
+  formatVersion Int      @default(1)
+  questionCount Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  questions     BankQuestion[]
+
+  @@index([createdAt])
+}
+
+/// 真题库中的单题；知识点存名称 JSON，按名称与错题标签匹配选题
+model BankQuestion {
+  id              String   @id @default(cuid())
+  bankId          String
+  bank            QuestionBank @relation(fields: [bankId], references: [id], onDelete: Cascade)
+  externalId      String?  // 题库包内的稳定题号
+  stage           String
+  subjectKey      String?
+  grade           Int?
+  semester        String?
+  questionType    String?
+  difficultyStars Int?
+  text            String
+  material        String?
+  optionsJson     String?  // {"A":"...","B":"..."}
+  answer          String?
+  analysis        String?
+  knowledgePoints String?  // JSON 数组
+  source          String?
+  figureSvg       String?
+  createdAt       DateTime @default(now())
+
+  @@index([bankId, stage, subjectKey])
+  @@index([bankId, grade])
+  // 题库按导入顺序/时间分页读取
+  @@index([bankId, createdAt])
+}
+
+// 统一知识点标签表 (支持无限层级)
+model KnowledgeTag {
+  id        String   @id @default(cuid())
+  name      String   // 标签名，如 "勾股定理"
+  subject   String   // 学科，如 "math", "english"
+
+  // 层级控制 (邻接表模式)
+  parentId  String?
+  parent    KnowledgeTag?  @relation("TagHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children  KnowledgeTag[] @relation("TagHierarchy")
+
+  // 排序与编码
+  order     Int      @default(0) // 用于保持教材顺序
+  code      String?              // 如 "1.2.1"
+
+  // 区分系统预设 vs 用户自定义
+  isSystem  Boolean  @default(false)
+  userId    String?  // 如果是用户自定义标签，绑定 userId
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // 标签体系：标识标签所属的数据源/体系，不同体系可并存于同一学科
+  tagSet    String   @default("default")
+
+  // 与错题的多对多关系
+  errorItems ErrorItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // 联合索引：确保同一用户（或系统）下同一父节点、同一体系下的标签名不重复
+  @@unique([subject, name, userId, parentId, tagSet])
+  // 索引：加速父子查询
+  @@index([parentId])
+  @@index([subject])
+  @@index([tagSet])
+  // 按标签名精确/包含筛选错题时不必回表扫全表
+  @@index([name])
+  // 系统标签按学科/体系筛选；用户自定义标签按账号清理与读取
+  @@index([subject, tagSet, isSystem])
+  @@index([userId])
+}
+
+model Subject {
+  id         String  @id @default(cuid())
+  name       String
+  stage      String  @default("primary") // 学段：primary / junior_high / senior_high，仅创建时设置
+  subjectKey String? // 学科：math / english / physics 等，仅创建时设置；为空时按名称推断
+  tagSet     String  @default("default") // 标签体系：default=内置体系，其他值为导入的备选体系
+  userId     String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  errorItems ErrorItem[]
+  shares NotebookShare[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([name, userId])
+  
+  @@index([userId])
+}
+
+/// 错题本共享关系：所有者邀请其他账号按角色读写同一错题本。
+/// 错题、标签仍归所有者；成员创建错题时 ErrorItem.userId 记操作者，列表按可访问错题本聚合。
+model NotebookShare {
+  id         String  @id @default(cuid())
+  subjectId  String
+  subject    Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  memberId   String
+  member     User    @relation("NotebookShareMember", fields: [memberId], references: [id], onDelete: Cascade)
+  invitedById String
+  invitedBy  User    @relation("NotebookShareInviter", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  role       String  @default("read") // read 只读 | edit 可编辑
+  status     String  @default("invited") // invited 待接受 | active 已生效
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([subjectId, memberId])
+  @@index([memberId, status])
+}
+
+/// 用户自定义题型：在内置题型之外补充「英语 7 选 5」「语文看图说话」等，
+/// 识别/重解/重标注提示词会带上名称与讲解说明，前端下拉与筛选按用户读取
+model CustomQuestionType {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key          String   // 稳定 key，如 custom_1；AI 输出与错题字段存此值
+  nameZh       String   // 中文显示名，同一用户内唯一
+  nameEn       String?  // 英文显示名，为空时界面英文沿用中文名
+  instructions String?  // 自定义提示词：该题型的识别与讲解规范
+  order        Int      @default(0)
+  isActive     Boolean  @default(true) // 停用后不在下拉出现，历史题目仍显示名称
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([userId, key])
+  @@unique([userId, nameZh])
+  @@index([userId, order])
+}
+
+model PaperGroup {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key       String?  // 系统预留：'a' | 'b' | 'other'；自定义为 null
+  name      String   // 显示名：A卷/B卷/单元测试/期中/期末…
+  order     Int      @default(0)
+  isActive  Boolean  @default(true) // 停用后不出现下拉里，但历史数据仍保留
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  errorItems ErrorItem[]
+  @@unique([userId, key])
+  @@unique([userId, name])
+  @@index([userId, order])
+}
+
+model ErrorItem {
+  id             String   @id @default(cuid())
+  shortId        String?  @unique // 6 位 base58 短 ID，创建后不变
+  seqNo          Int?     // 用户内的错题流水号（从 1000 起），显示为 #1000，创建后不变
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subjectId      String?
+  subject        Subject? @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  
+  originalImageUrl String
+  ocrText          String?
+  
+  // AI Analysis
+  questionText     String? // Parsed question
+  // 规范化题干指纹（见 src/lib/question/question-fingerprint.ts）：判重按精确哈希命中，未命中时按长度粗筛
+  normalizedHash   String?
+  normalizedLength Int?
+  answerText       String? // AI provided answer
+  analysis         String? // AI analysis/explanation
+  analysisFigureSvg String? // AI 为解析生成的配图（SVG，已净化）：辅助线、几何构造、函数图像等
+  wrongAnswerText  String? // Student's wrong answer/work if visible
+  mistakeAnalysis  String? // Analysis of why the wrong answer happened
+  mistakeStatus    String? // not_attempted, wrong_attempt, unknown
+  knowledgePoints  String? // [DEPRECATED] JSON string - kept for migration only
+  // 题型，取值来自 src/lib/question/question-type.ts 的 QUESTION_TYPES
+  questionType     String?
+  // 多小问题目按编号拆出的独立小问（JSON：index/stem/answer）；整题题干、原图与来源仍保留在本题
+  subQuestions     String?
+  geogebraCommands String? // GeoGebra commands for interactive demo (JSON or newline-separated)
+  svgAnimation     String? // AI 生成的 SVG 动画讲解（已净化），中文版
+  svgAnimationEn   String? // 英文版 SVG 动画讲解（已净化），界面为英文时使用
+
+  // New: many-to-many relation with KnowledgeTag
+  tags             KnowledgeTag[]
+  
+  // User Metadata
+  source           String? // e.g. "Midterm Exam"
+  errorType        String? // e.g. "Calculation", "Concept"
+  userNotes        String?
+  
+  masteryLevel     Int     @default(0) // 0: New, 1: Reviewing, 2: Mastered
+  gradeSemester    String? // e.g. "Junior High Grade 2, 1st Semester"
+  unit             String? // 教材单元，如 "Unit 1" / "第2单元"；用于单元筛选与按单元组卷
+  paperLevel       String? // 现在存 PaperGroup.id
+  paperGroup       PaperGroup? @relation(fields: [paperLevel], references: [id], onDelete: SetNull)
+  difficultyStars  Int?    // 难度星级 1~5（参考高思导引星级），未评定时为空
+  hasFigure        Boolean @default(false) // 识别时判断题目是否有配图
+  figureSvg        String? // AI 用 SVG 重绘的题目配图（已净化），显示和打印时使用
+  figureImage       String? // 识别时裁剪的原配图（PNG data URI），化学结构式等复杂图形可直接显示原图
+  figureUploadImage String? // 用户手动上传的清晰配图（PNG/JPEG/WebP data URI），与原配图并存
+  figureSource      String  @default("svg") // 配图显示来源：svg（AI 重绘）| image（裁剪原图）| upload（上传配图）
+  figureScale      Int     @default(100) // 配图显示与打印比例，10~200%
+  figureAlign      String  @default("center") // 配图显示与打印位置：left | center | right
+  answerSpacePx    Int?    // 打印时手动设置的题下留白高度（0~600 px），为空时按全局留白档位
+  lastPractice     String? // 最近一次生成的举一反三题目与解答（JSON），再次进入练习页时直接显示
+
+  // 根据举一反三历史推测的掌握情况
+  masteryProbability Float?    // 0~1
+  masteryReason      String?
+  masterySource      String?   // ai | rule
+  masteryEvaluatedAt DateTime?
+
+  // 物化艾宾浩斯复习到期索引：避免每次「今日待复习」全表扫描错题与作答记录
+  nextReviewAt     DateTime?
+  reviewStage      Int?
+  reviewTimeZone   String?
+  
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  reviewSchedules ReviewSchedule[]
+  practiceRecords PracticeRecord[]
+  practiceQuestions PracticeQuestion[]
+  examQuestions   ExamQuestion[]
+  importTasks     ImportTask[]
+  
+  // 列表、统计都按用户取错题并按时间排序；SQLite 不会自动给外键建索引
+  @@index([userId, createdAt])
+  // 判重先按规范化哈希精确命中，未命中时按用户与题干长度粗筛
+  @@index([userId, normalizedHash])
+  @@index([userId, normalizedLength])
+  // 共享成员按错题本读取并按创建时间排序（不带 userId 条件）
+  @@index([subjectId, createdAt])
+  // 常用筛选 + 按时间排序：覆盖 (userId, 筛选列, createdAt) 的查询，避免取到候选后临时排序
+  @@index([userId, subjectId, createdAt])
+  @@index([userId, paperLevel, createdAt])
+  @@index([userId, questionType, createdAt])
+  // 单元筛选与按单元选题
+  @@index([userId, unit])
+  // 试卷等级跨账号筛选、掌握度重评估队列与全站时间统计
+  @@index([paperLevel])
+  @@index([userId, masteryEvaluatedAt])
+  // 「今日待复习」到期索引：按用户/错题本直接检索到期题目
+  @@index([userId, nextReviewAt])
+  @@index([userId, subjectId, nextReviewAt])
+  @@index([userId, reviewTimeZone])
+  @@index([createdAt])
+  @@unique([userId, seqNo])
+}
+
+model ReviewSchedule {
+  id          String    @id @default(cuid())
+  errorItemId String
+  errorItem   ErrorItem @relation(fields: [errorItemId], references: [id], onDelete: Cascade)
+  
+  scheduledFor DateTime
+  completedAt  DateTime?
+  isCorrect    Boolean? // Result of the review
+  
+  createdAt    DateTime @default(now())
+  
+  @@index([errorItemId])
+}
+
+model PracticeRecord {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  subject   String?  // e.g. "Math", "Physics"
+  difficulty String? // "easy", "medium", "hard", "harder"
+  isCorrect Boolean?
+
+  // 举一反三记录：关联原题，保存生成的题目与结果
+  errorItemId  String?
+  errorItem    ErrorItem? @relation(fields: [errorItemId], references: [id], onDelete: Cascade)
+  result       String?  // correct | wrong | not_attempted
+  questionText String?
+  answerText   String?
+  analysis     String?
+  wrongAnswerText String? // 本次作答快照，避免重复导入时覆盖原题
+  mistakeAnalysis String?
+  originalImageUrl String?
+  figureSvg    String?  // 举一反三新题的 SVG 配图
+  source       String   @default("practice") // practice | manual | exam | duplicate_import
+  // 试卷题目可多次录入结果，每次一条记录
+  examQuestionId String?
+  examQuestion   ExamQuestion? @relation(fields: [examQuestionId], references: [id], onDelete: SetNull)
+  // 智能练习历史题：作答记录引用生成题，题目删除后记录仍保留
+  practiceQuestionId String?
+  practiceQuestion   PracticeQuestion? @relation(fields: [practiceQuestionId], references: [id], onDelete: SetNull)
+  // 多小问逐问结果（JSON：index/result/score/wrongAnswerText/mistakeAnalysis）；整题 result/isCorrect/score 为汇总
+  subResults String?
+  // 本次作答的整题得分（各小问得分之和）；无小问或未设分值时为 null
+  score Float?
+  
+  createdAt DateTime @default(now())
+
+  @@index([errorItemId, createdAt])
+  @@index([examQuestionId])
+  @@index([userId, createdAt])
+  @@index([practiceQuestionId])
+}
+
+/// 一次成功生成的智能练习题目：重新生成新增一条，作答记录引用该题
+model PracticeQuestion {
+  id        String @id @default(cuid())
+  userId    String
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  errorItemId String?
+  errorItem   ErrorItem? @relation(fields: [errorItemId], references: [id], onDelete: SetNull)
+
+  subject      String?
+  difficulty   String? // easy | medium | hard | harder
+  source       String @default("ai") // ai | bank | bankVariant
+  questionText String
+  answerText   String
+  analysis     String
+  figureSvg    String?
+
+  generatedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  attempts PracticeRecord[]
+
+  @@index([userId, createdAt])
+  @@index([errorItemId, createdAt])
+}
+
+// 随机错题试卷
+model ExamPaper {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title      String
+  status     String   @default("generating") // generating | ready | partial | failed
+  scope      String   // unmastered | mastered | all
+  difficulty String   // easy | medium | hard | harder
+  mode       String   @default("generate") // generate 举一反三新题 | original 原题直出
+  requestedCount Int
+  // 是否按题型分大题显示与打印，默认关闭（兼容旧试卷）
+  groupByType Boolean @default(false)
+  subjectIds String   // JSON 数组
+  tagNames   String?  // JSON 数组
+  resultsRecordedAt DateTime?
+
+  questions  ExamQuestion[]
+  answerSheets ExamAnswerSheet[]
+
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId, createdAt])
+}
+
+model ExamQuestion {
+  id            String     @id @default(cuid())
+  paperId       String
+  paper         ExamPaper  @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  order         Int
+  errorItemId   String?
+  errorItem     ErrorItem? @relation(fields: [errorItemId], references: [id], onDelete: SetNull)
+  bankQuestionId String?  // 真题库来源题目 ID 快照；无外键，题库删除后试卷仍保留题目快照
+  sourceShortId String     // 来源题目短 ID 快照，原题删除后仍保留
+  mode          String?    // 单题出题方式：original 原题直出 | generate 举一反三变式；为空时回退 paper.mode
+  difficulty    String?    // 单题变式难度：easy | medium | hard | harder；原题为 null，变式为空时回退 paper.difficulty
+  status        String     @default("pending") // pending | ready | failed
+  questionText  String?
+  answerText    String?
+  analysis      String?
+  figureSvg     String?    // 新题的 SVG 配图
+  figureImage   String?    // 来源错题识别时裁剪的原配图快照（PNG data URI），可切换显示
+  figureUploadImage String? // 来源错题手动上传的清晰配图快照，与图源配图并存
+  figureSource  String     @default("svg") // 配图显示来源：svg（AI 重绘）| image（裁剪原图）| upload（上传配图）
+  figureScale   Int        @default(100) // 配图显示与打印比例，10~200%
+  figureAlign   String     @default("center") // 配图显示与打印位置：left | center | right
+  answerSpacePx Int?       // 打印时手动设置的题下留白高度（0~600 px），为空时按全局留白档位
+  score         Float?     // 每题分值（最多一位小数，0~1000），空表示未设分值
+  // 创建时从来源错题快照的题型；旧数据为 null，分组时回退读取关联错题当前题型
+  questionType  String?
+  error         String?
+  // 打印定位标记启用时记录的题目区域（JSON：page/x/y/w/h 归一化，跨页题多片段）
+  printRegions  String?
+  // 打印定位二维码的实际位置（JSON：page/x/y/w/h 归一化），供拍照批改按二维码还原版面坐标
+  qrMarkers     String?
+  practiceRecordId String? // [DEPRECATED] 旧版一对一关联，部署校验要求保留已有列，改用 PracticeRecord.examQuestionId
+  practiceRecords PracticeRecord[]
+  answerCrops   ExamAnswerCrop[]
+
+  @@index([paperId, order])
+  // onDelete: SetNull 时 SQLite 不会自动建外键索引；删除错题需按 errorItemId 定位试卷题目
+  @@index([errorItemId])
+}
+
+/// 试卷作答照片：拍照批改上传的整页照片，按页保存并检测定位二维码锚点
+model ExamAnswerSheet {
+  id        String   @id @default(cuid())
+  paperId   String
+  paper     ExamPaper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  page      Int      // 打印稿内容页号，从 1 开始
+  image     String   // 压缩后的整页照片（JPEG data URI）
+  width     Int
+  height    Int
+  // 检测到的二维码锚点（JSON：题目 ID + 归一化四角坐标 + 二维码模块数）
+  anchors   String?
+  crops     ExamAnswerCrop[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // 同一试卷同一页只保留一张照片，重新上传替换旧照片与切图
+  @@unique([paperId, page])
+  @@index([userId])
+}
+
+/// 按题目切出的作答区域图像；来源为二维码配准或人工框选
+model ExamAnswerCrop {
+  id         String @id @default(cuid())
+  sheetId    String
+  sheet      ExamAnswerSheet @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+  questionId String
+  question   ExamQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  image      String // 切出的作答区域（JPEG data URI）
+  source     String @default("qr") // qr 按二维码配准 | manual 人工框选
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([sheetId, questionId])
+  @@index([questionId])
+}
+
+// 用户发起的 AI 调用记录，用于每日额度和用量统计（不含后台自动的掌握概率评估）
+model AiUsage {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String   // analyze | reanswer | practice | grade | figure | latex | geogebra | animation | exam | retag
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  // 全站按时间统计/清理 AI 用量
+  @@index([createdAt])
+}
+
+/// 每个用户按应用时区记录当天已预占的 AI 次数，供额度检查原子递增；属于运行统计，不进入备份
+model AiDailyUsage {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  day       String   // 当地日历日的 UTC 起点 ISO 字符串
+  count     Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, day])
+}
+
+// 每次 AI 补全的 token 用量（含后台自动的掌握概率评估）；一次用户操作可能对应多次补全
+model AiCompletion {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind         String   // 触发补全的操作，同 AiUsage.kind，另有 mastery
+  task         String   // 补全任务，如 analyze、grading、tag-suggest
+  provider     String   // 配置的 AI 渠道，如 openai、anthropic、deepseek
+  model        String?
+  inputTokens       Int?
+  cachedInputTokens Int?
+  outputTokens      Int?
+  requestId    String?  // 服务商或网关返回的请求 ID
+  durationMs   Int
+  status       String   // succeeded | failed
+  errorCode    String?
+  createdAt    DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+// 用户在外部服务的账号，供扩展（如 AI 账户实现）保存对应关系与凭据；secret 由扩展自行加密。
+// 不与 User 建外键：用户删除后扩展仍需读取该记录清理外部账号，清理完成后由扩展删除。不进入备份。
+model ExternalAccount {
+  id         String   @id @default(cuid())
+  userId     String
+  provider   String   // 外部服务标识，由扩展定义
+  externalId String?  // 外部服务中的账号 ID
+  status     String   @default("pending") // 由扩展定义，如 pending、active、closed
+  secret     String?  // 扩展加密后的凭据
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([userId, provider])
+  @@index([provider, status])
+}
+
+// 拍照识别导入任务：上传后由服务端识别并保存结果，离开页面、锁屏或服务重启后仍可取回，不重复调用 AI
+model ImportTask {
+  id              String    @id @default(cuid())
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientRequestId String?   // 前端生成的幂等键：同一用户重复提交时返回同一任务
+  mode            String    // review 待人工校对 | auto 识别后直接入库（创建时按「导入前人工确认」决定）
+  status          String    @default("analyzing") // analyzing 识别中 | review 待校对 | saving 保存中 | saved 已保存 | failed 失败
+  language        String    @default("zh")
+  subjectId       String?   // 识别时参考的错题本（决定候选知识点）
+  targetSubjectId String?   // 固定放入的错题本；为空时按识别学科匹配或在校对页选择
+  paperLevel      String?   // 指定的卷别分组
+  imageData       String    // 压缩后的题目图片（data URL），入库后清空，原图保存在错题中
+  source          String?   // 错题来源（如「期中试卷」），入库时写入错题
+  imageInfo       String?   // 图片格式、像素与体积（JSON），不含图片内容
+  result          String?   // 识别结果（JSON），即待校对草稿；入库失败可直接重试保存
+  errorItemId     String?
+  errorItem       ErrorItem? @relation(fields: [errorItemId], references: [id], onDelete: SetNull)
+  batchId         String?   // 所属多题批次；为空表示单独上传的任务
+  batch           ImportBatch? @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  batchItemKey    String?   // 批次草稿中对应题目的标识
+  inputText       String?   // 文字任务的题目原文（含公共材料）；图片任务为空
+  duplicate       Boolean   @default(false) // 入库时判为重复题，已记入原题的做错记录
+  error           String?   // 失败原因的错误码
+  timings         String?   // 各阶段耗时（JSON，毫秒）
+  attempts        Int       @default(1)
+  runnerId        String?   // 执行识别或保存的服务进程，用于判断服务重启导致的中断
+  heartbeatAt     DateTime? // 执行中定时刷新，多实例部署时据此判断中断
+  readAt          DateTime? // 用户查看结果的时间，为空时显示未读提示
+  finishedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([userId, clientRequestId])
+  @@index([userId, status])
+  @@index([errorItemId])
+  @@index([batchId])
+}
+
+/// 多题录入批次：一段多题文字或一张多题照片。分题结果作为草稿保存，用户确认后为每道题建一个识别任务。
+model ImportBatch {
+  id              String    @id @default(cuid())
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientRequestId String?   // 前端生成的幂等键
+  source          String    // text 文字 | image 照片
+  splitter        String    // local 本地规则 | ai 模型分题
+  status          String    @default("draft") // splitting 分题中 | draft 待确认 | started 已开始 | failed 分题失败
+  mode            String?   // 开始时按「导入前人工确认」决定：review 逐题校对 | auto 直接入库
+  language        String    @default("zh")
+  subjectId       String?
+  targetSubjectId String?
+  paperLevel      String?
+  sourceText      String?   // 原始文字
+  imageData       String    @default("") // 整页图片（data URL）
+  imageInfo       String?
+  draft           String?   // 分题草稿（JSON）
+  version         Int       @default(1) // 草稿版本，保存时校验，避免多处编辑互相覆盖
+  error           String?
+  attempts        Int       @default(1)
+  runnerId        String?
+  heartbeatAt     DateTime?
+  readAt          DateTime?
+  startedAt       DateTime?
+  finishedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  tasks           ImportTask[]
+
+  @@unique([userId, clientRequestId])
+  @@index([userId, status])
+}
+
+/// 匿名遥测事件：同时作为本地记录与外发待发队列（见 doc/TELEMETRY_DESIGN.md §2.2）。
+/// 不含用户或实例标识；local=false 的记录只为外发而存，发出后删除
+model TelemetryEvent {
+  id          String    @id @default(cuid())
+  name        String    // 事件名（telemetry/schema.ts 白名单）
+  payload     String?   // JSON，只有布尔与枚举值
+  version     String
+  createdAt   DateTime  @default(now())
+  forwardedAt DateTime? // 外发成功的时间；null 表示待发
+  local       Boolean   // 写入时本地记录是否开启
+
+  @@index([createdAt])
+  @@index([forwardedAt, createdAt])
+  @@index([name, createdAt])
+}
+
+/// 匿名错误回报：message、stack、path、userAgent 只在本地记录开启时保存，永不外发
+model TelemetryError {
+  id          String    @id @default(cuid())
+  kind        String    // client | boundary | server
+  scope       String
+  name        String
+  fingerprint String    // 16 位十六进制
+  message     String?
+  stack       String?
+  path        String?
+  userAgent   String?
+  version     String
+  createdAt   DateTime  @default(now())
+  forwardedAt DateTime?
+  local       Boolean
+
+  @@index([createdAt])
+  @@index([forwardedAt, createdAt])
+  @@index([fingerprint, createdAt])
+}
+
+/// 外部媒体对象引用索引：加速 /api/media/resolve 鉴权（替代 5 表全表扫描）并支撑孤儿对象垃圾回收。
+model MediaRefIndex {
+  id        String   @id @default(cuid())
+  mediaRef  String
+  userId    String
+  subjectId String?
+  entity    String   // error_item | exam_question | exam_answer_sheet | exam_answer_crop | practice_record
+  entityId  String
+  createdAt DateTime @default(now())
+
+  @@unique([mediaRef, entity, entityId])
+  @@index([mediaRef])
+  @@index([userId, mediaRef])
+  @@index([entity, entityId])
+}
